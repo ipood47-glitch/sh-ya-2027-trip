@@ -448,12 +448,12 @@ function fieldHtml(f, v) {
       return `<option value="${esc(ov)}" ${String(ov) === String(val) ? 'selected' : ''}>${esc(ol)}</option>`;
     }).join('')}</select>${help}</label>`;
   }
-  const mode = f.type === 'number' ? ' inputmode="numeric"' : '';
+  const mode = f.type === 'number' ? (f.decimal ? ' inputmode="decimal" step="any"' : ' inputmode="numeric"') : '';
   return `<label class="field ${f.full ? 'full' : ''}"><span>${esc(f.label)}</span><input id="${id}" type="${f.type || 'text'}" value="${esc(val)}"${ph}${mode}>${help}</label>`;
 }
 
 // 기본 칸만 먼저 보이고, 나머지는 "자세히"를 눌러야 보인다
-function openForm({ title, fields, value = {}, onSave, onDelete, extra = '', onExtra, saveLabel = '저장' }) {
+function openForm({ title, fields, value = {}, onSave, onDelete, extra = '', onExtra, saveLabel = '저장', validate }) {
   const main = fields.filter((f) => !f.more);
   const more = fields.filter((f) => f.more);
   openModal(`<div class="sheet-m" role="dialog" aria-modal="true" aria-label="${esc(title)}">
@@ -474,7 +474,7 @@ function openForm({ title, fields, value = {}, onSave, onDelete, extra = '', onE
     if (a === 'del') {
       closeModal();
       const c = await ask('정말 지울까요?', '<p>지우면 되돌릴 수 없어요.</p>', [{ id: 'n', label: '아니요' }, { id: 'y', label: '지우기', cls: 'danger' }]);
-      if (c === 'y') { onDelete(); markDirty(); render(); toast('지웠어요'); } else openForm({ title, fields, value, onSave, onDelete, extra, onExtra, saveLabel });
+      if (c === 'y') { onDelete(); markDirty(); render(); toast('지웠어요'); } else openForm({ title, fields, value, onSave, onDelete, extra, onExtra, saveLabel, validate });
     }
     if (a === 'ok') {
       const out = { ...value };
@@ -483,6 +483,8 @@ function openForm({ title, fields, value = {}, onSave, onDelete, extra = '', onE
         if (!el) continue;
         out[f.key] = f.type === 'checkbox' ? el.checked : f.type === 'number' ? Number(String(el.value).replace(/[^\d.-]/g, '') || 0) : el.value.trim();
       }
+      const bad = validate && validate(out);
+      if (bad) { toast(bad); return; }
       closeModal(); onSave(out); markDirty(); render();
     }
   });
@@ -495,6 +497,10 @@ const TYPES = [['sight', '구경'], ['ticket', '입장권'], ['food', '식사'],
 const TYPE_LABEL = Object.fromEntries(TYPES);
 const KIND_TAG = { ticket: '입장권', show: '공연', tour: '투어', flight: '비행기' };
 const AUTO_TYPES = new Set(['sight', 'ticket', 'view', 'show', 'tour']);
+// 경비 분류: 기본 목록 + 예전 예산 분류 + 이미 적은 분류 (적어둔 내역의 분류가 사라지지 않게)
+const EXP_CATS = ['항공', '숙박', '투어', '입장·공연', '식비', '교통', '쇼핑', '기타'];
+const expCats = () => [...new Set([...EXP_CATS, ...(T().budget || []).map((b) => b.category), ...(T().expenses || []).map((e) => e.category)].filter(Boolean))];
+const payerOpts = () => [...new Set([...(T().meta.travelers || []), '같이', ...(T().expenses || []).map((e) => e.payer)].filter(Boolean))];
 const cityOpts = () => [...new Set([...T().days.map((d) => d.city), ...T().food.map((f) => f.city)])];
 const dayOpts = () => [['', '(날짜 안 정함)'], ...T().days.map((d) => [d.date, `${mdw(d.date)} ${d.city}`])];
 const PHOTO_FIELDS = [
@@ -526,7 +532,14 @@ const F = {
     { key: 'note', label: '메모', type: 'textarea', rows: 2 }, { key: 'done', label: '끝냈어요', type: 'checkbox' }, { key: 'important', label: '중요해요', type: 'checkbox' },
     { key: 'link', label: '예약 페이지 링크', full: true, more: true },
   ],
-  budget: [{ key: 'label', label: '항목', full: true }, { key: 'planned', label: '예산 (원, 2인)', type: 'number' }, { key: 'category', label: '분류', type: 'select', options: ['항공', '숙박', '투어', '입장·공연', '식비', '교통', '쇼핑', '기타'] }],
+  expense: [
+    { key: 'label', label: '내용', full: true, placeholder: '예: 엘 링콘시요 저녁' },
+    { key: 'amount', label: '금액', type: 'number', decimal: true },
+    { key: 'currency', label: '단위', type: 'select', options: [['EUR', '유로 (€)'], ['KRW', '원']] },
+    { key: 'category', label: '분류', type: 'select', options: () => expCats() },
+    { key: 'payer', label: '누가 냈어요', type: 'select', options: () => payerOpts() },
+    { key: 'date', label: '날짜', type: 'date' },
+  ],
   flight: [
     { key: 'date', label: '날짜', type: 'date' }, { key: 'status', label: '상태', type: 'select', options: ['미예약', '예약완료', '발권완료'] },
     { key: 'dep', label: '출발 시각' }, { key: 'arr', label: '도착 시각' }, { key: 'booking', label: '예약번호', full: true }, { key: 'note', label: '메모', type: 'textarea', rows: 2 },
@@ -568,6 +581,7 @@ function crud(list, schema, title, item, opts = {}) {
       if (opts.after) opts.after();
     },
     onDelete: isNew ? null : () => { const i = list.indexOf(item); if (i >= 0) list.splice(i, 1); },
+    validate: opts.validate,
   });
 }
 // 시간 순서대로 (시간 없는 메모는 맨 뒤)
@@ -1097,66 +1111,118 @@ function photoExtra(ev) {
 }
 
 /* ---------------- 경비 ---------------- */
+const CAT_COLOR = { '항공': '#2F6BF4', '숙박': '#8E7CF0', '투어': '#5FA05A', '입장·공연': '#E5527A', '식비': '#F07C3E', '교통': '#19A7A0', '쇼핑': '#E9A23B', '기타': '#8B95A1' };
+const MORE_COLORS = ['#3B9AE1', '#C46BD6', '#7A8B3A', '#D9534F', '#4F6D7A'];
+function catColor(c) {
+  if (CAT_COLOR[c]) return CAT_COLOR[c];
+  let h = 0;
+  for (const ch of String(c)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return MORE_COLORS[h % MORE_COLORS.length];
+}
+const eur = (n) => '€' + (Number(n) || 0).toLocaleString('ko-KR', { maximumFractionDigits: 2 });
+const amountOk = (o) => (Number(o.amount) > 0 ? '' : '금액을 적어주세요');
+
 function viewMoney(v) {
   const t = T();
-  const rate = Number(t.meta.rate) || 1700;
   t.expenses = t.expenses || [];
-  const planned = t.budget.reduce((s, b) => s + (Number(b.planned) || 0), 0);
-  const krw = (e) => e.currency === 'EUR' ? (Number(e.amount) || 0) * rate : (Number(e.amount) || 0);
-  const spent = t.expenses.reduce((s, e) => s + krw(e), 0);
-  const cats = [...new Set(t.budget.map((b) => b.category))];
-  const byCat = (c) => t.expenses.filter((e) => e.category === c).reduce((s, e) => s + krw(e), 0);
-  const payers = [...t.meta.travelers, '같이'];
+  const rate = Number(t.meta.rate) || 1700;
+  const krw = (e) => (e.currency === 'EUR' ? (Number(e.amount) || 0) * rate : (Number(e.amount) || 0));
+  const list = t.expenses;
+  const total = list.reduce((s, e) => s + krw(e), 0);
+  const eurSum = list.filter((e) => e.currency === 'EUR').reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const wonSum = list.filter((e) => e.currency !== 'EUR').reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const people = (t.meta.travelers || []).length || 2;
+  // 분류별로 묶기 (많이 쓴 분류부터)
+  const groups = [];
+  for (const e of list) {
+    const cat = e.category || '기타';
+    let g = groups.find((x) => x.cat === cat);
+    if (!g) groups.push((g = { cat, sum: 0, items: [] }));
+    g.sum += krw(e);
+    g.items.push(e);
+  }
+  groups.sort((a, b) => b.sum - a.sum);
+  for (const g of groups) g.items.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const share = (n) => (total > 0 ? (n / total) * 100 : 0);
+  const shareLabel = (n) => { const x = share(n); return x > 0 && x < 1 ? '1% 미만' : Math.round(x) + '%'; };
+  S.openCats = S.openCats || new Set();
   const inTrip = todayStr() >= t.meta.start && todayStr() <= t.meta.end;
-  const left = planned - spent;
-  const pct = planned ? Math.min(100, Math.round((spent / planned) * 100)) : 0;
+  const cats = expCats();
+  const payers = payerOpts();
+  const f = S.exForm || {};
+  const fCat = cats.includes(f.category) ? f.category : cats[0];
+  const fPayer = payers.includes(f.payer) ? f.payer : (payers.includes(S.me) ? S.me : payers[0]);
+  const fCur = f.currency || 'EUR';
+  const fDate = f.date || (inTrip ? todayStr() : t.meta.start);
+
   v.innerHTML = `<div class="card pad money-sum">
-      <p class="label">총 예산 (2인)</p><p class="big">${won(planned)}</p>
-      <div class="pbar"><i style="width:${pct}%"></i></div>
-      <div class="money-grid"><div><span>쓴 돈</span><b>${won(spent)}</b></div><div><span>남은 돈</span><b class="${left < 0 ? 'neg' : ''}">${won(left)}</b></div><div><span>1인당 예산</span><b>${won(planned / 2)}</b></div></div>
+      <p class="label">지금까지 쓴 돈</p><p class="big">${won(total)}</p>
+      ${total > 0 ? `<div class="stack" role="img" aria-label="분류별 비율">${groups.map((g) => `<i style="width:${share(g.sum)}%;background:${catColor(g.cat)}"></i>`).join('')}</div>` : ''}
+      <div class="money-grid"><div><span>1인당</span><b>${won(total / people)}</b></div><div><span>유로로 낸 돈</span><b>${eur(eurSum)}</b></div><div><span>원으로 낸 돈</span><b>${won(wonSum)}</b></div></div>
     </div>
 
     <h3 class="sec">쓴 돈 적기 <span class="sec-note">1유로 = ${rate.toLocaleString()}원 <button class="link-btn" data-act="rate" type="button">환율 바꾸기</button></span></h3>
     <div class="card pad">
       <div class="form">
         <label class="field full"><span>내용</span><input id="exLabel" placeholder="예: 엘 링콘시요 저녁"></label>
-        <label class="field"><span>금액</span><input id="exAmt" type="number" inputmode="decimal" step="0.01" placeholder="0"></label>
-        <label class="field"><span>단위</span><select id="exCur"><option value="EUR">유로 (€)</option><option value="KRW">원</option></select></label>
-        <label class="field"><span>분류</span><select id="exCat">${cats.map((c) => `<option>${esc(c)}</option>`).join('')}</select></label>
-        <label class="field"><span>누가 냈어요</span><select id="exPayer">${payers.map((p) => `<option ${p === S.me ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
-        <label class="field full"><span>날짜</span><input id="exDate" type="date" value="${inTrip ? todayStr() : t.meta.start}"></label>
+        <label class="field"><span>금액</span><input id="exAmt" type="number" inputmode="decimal" step="any" placeholder="0"></label>
+        <label class="field"><span>단위</span><select id="exCur">${[['EUR', '유로 (€)'], ['KRW', '원']].map(([val, lb]) => `<option value="${val}" ${val === fCur ? 'selected' : ''}>${lb}</option>`).join('')}</select></label>
+        <label class="field"><span>분류</span><select id="exCat">${cats.map((c) => `<option value="${esc(c)}" ${c === fCat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+        <label class="field"><span>누가 냈어요</span><select id="exPayer">${payers.map((p) => `<option value="${esc(p)}" ${p === fPayer ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+        <label class="field full"><span>날짜</span><input id="exDate" type="date" value="${esc(fDate)}"></label>
       </div>
       <button class="btn primary wide" data-act="addEx" type="button">적기</button>
     </div>
-    ${t.expenses.length ? `<div class="card rows ex">${[...t.expenses].sort((a, b) => String(b.date).localeCompare(String(a.date))).map((e) => `
-      <div class="ex-row"><span class="ex-d">${esc(mdw(e.date))}</span><span class="ex-l"><b>${esc(e.label)}</b><small>${esc(e.category)}, ${esc(e.payer)}</small></span>
-      <span class="ex-a">${e.currency === 'EUR' ? '€' + Number(e.amount).toLocaleString() + `<small>${won(krw(e))}</small>` : won(e.amount)}</span>
-      <button class="link-btn danger" data-del="${e.id}" type="button" aria-label="${esc(e.label)} 지우기">지우기</button></div>`).join('')}</div>` : ''}
 
-    <h3 class="sec">예산 계획 <span class="sec-note">항목을 누르면 고칠 수 있어요</span></h3>
-    <div class="card rows budget">${cats.map((c) => `<div class="bg-cat"><span>${esc(c)}</span><span>${won(t.budget.filter((b) => b.category === c).reduce((s, b) => s + (Number(b.planned) || 0), 0))}${byCat(c) ? ` <small>쓴 돈 ${won(byCat(c))}</small>` : ''}</span></div>
-      ${t.budget.filter((b) => b.category === c).map((b) => `<div class="bg-row" data-edit="budget:${b.id}" tabindex="0" role="button" aria-label="${esc(b.label)} 고치기"><span>${esc(b.label)}</span><b>${won(b.planned)}</b></div>`).join('')}`).join('')}
-      <div class="bg-total"><span>합계</span><b>${won(planned)}</b></div>
-    </div>
-    <p class="hint">예산은 2026년 12월 시세로 잡은 추정치예요.</p>
-    <button class="add-line" data-act="addB" type="button">+ 예산 항목 추가</button>`;
+    <h3 class="sec">분류별 쓴 돈 <span class="sec-note">분류를 누르면 내역이 보이고, 내역을 누르면 고칠 수 있어요</span></h3>
+    ${groups.length ? `<div class="card cats">${groups.map((g) => {
+      const open = S.openCats.has(g.cat);
+      return `<div class="cat${open ? ' open' : ''}">
+        <button class="cat-hd" data-cat="${esc(g.cat)}" type="button" aria-expanded="${open}">
+          <i class="dot" style="background:${catColor(g.cat)}"></i>
+          <span class="cat-n">${esc(g.cat)}<small>${g.items.length}건</small></span>
+          <span class="cat-a"><b>${won(g.sum)}</b><small>${shareLabel(g.sum)}</small></span>
+          <span class="chev" aria-hidden="true"></span>
+        </button>
+        <div class="cat-bar"><i style="width:${share(g.sum)}%;background:${catColor(g.cat)}"></i></div>
+        ${open ? `<div class="cat-list">${g.items.map((e) => `
+          <div class="ex-row" data-edit="ex:${esc(e.id)}" tabindex="0" role="button" aria-label="${esc(e.label || g.cat)} 고치기">
+            <span class="ex-d">${e.date ? esc(mdw(e.date)) : '날짜 없음'}</span>
+            <span class="ex-l"><b>${esc(e.label || g.cat)}</b>${e.payer ? `<small>${esc(e.payer)}</small>` : ''}</span>
+            <span class="ex-a">${e.currency === 'EUR' ? `${eur(e.amount)}<small>${won(krw(e))}</small>` : won(e.amount)}</span>
+          </div>`).join('')}</div>` : ''}
+      </div>`;
+    }).join('')}</div>` : '<div class="card pad empty-money">아직 적은 돈이 없어요. 위에서 적으면 분류별로 묶여서 보여요.</div>'}`;
+
   S.viewClick = (e) => {
-    const del = e.target.closest('[data-del]');
-    if (del) { const i = t.expenses.findIndex((x) => x.id === del.dataset.del); if (i >= 0) { t.expenses.splice(i, 1); markDirty(); render(); } return; }
-    const b = e.target.closest('[data-act], [data-edit]');
+    const hd = e.target.closest('[data-cat]');
+    if (hd) {
+      const c = hd.dataset.cat;
+      if (S.openCats.has(c)) S.openCats.delete(c); else S.openCats.add(c);
+      render();
+      return;
+    }
+    const row = e.target.closest('[data-edit^="ex:"]');
+    if (row) {
+      const x = t.expenses.find((y) => `ex:${y.id}` === row.dataset.edit);
+      if (x) crud(t.expenses, 'expense', '쓴 돈', x, { validate: amountOk, after: () => S.openCats.add(x.category || '기타') });
+      return;
+    }
+    const b = e.target.closest('[data-act]');
     if (!b) return;
     const act = b.dataset.act;
     if (act === 'addEx') {
       const amt = Number($('#exAmt').value);
-      if (!amt) return toast('금액을 적어주세요');
-      t.expenses.push({ id: uid('e'), date: $('#exDate').value, category: $('#exCat').value, label: $('#exLabel').value.trim() || $('#exCat').value, amount: amt, currency: $('#exCur').value, payer: $('#exPayer').value });
-      markDirty(); render(); toast('적었어요');
+      if (!(amt > 0)) return toast('금액을 적어주세요');
+      const cat = $('#exCat').value;
+      const item = { id: uid('e'), date: $('#exDate').value, category: cat, label: $('#exLabel').value.trim() || cat, amount: amt, currency: $('#exCur').value, payer: $('#exPayer').value };
+      t.expenses.push(item);
+      S.exForm = { category: item.category, currency: item.currency, payer: item.payer, date: item.date };
+      S.openCats.add(cat);
+      markDirty(); render(); toast(`적었어요. ${cat}에 들어갔어요`);
       return;
     }
-    if (act === 'addB') return crud(t.budget, 'budget', '예산 항목', null, { defaults: { category: '기타', planned: 0 } });
-    if (act === 'rate') return openForm({ title: '환율 바꾸기', fields: [{ key: 'rate', label: '1유로는 몇 원?', type: 'number', full: true }], value: { rate }, onSave: (o) => { t.meta.rate = o.rate; } });
-    const x = t.budget.find((y) => `budget:${y.id}` === b.dataset.edit);
-    if (x) crud(t.budget, 'budget', '예산 항목', x);
+    if (act === 'rate') return openForm({ title: '환율 바꾸기', fields: [{ key: 'rate', label: '1유로는 몇 원?', type: 'number', full: true }], value: { rate }, validate: (o) => (o.rate > 0 ? '' : '환율을 적어주세요'), onSave: (o) => { t.meta.rate = o.rate; } });
   };
 }
 
